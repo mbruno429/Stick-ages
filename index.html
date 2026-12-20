@@ -111,8 +111,10 @@ const SAVE_KEY = 'stickages.save.v1';
 const save = {
   cleared: 0,        // highest campaign tier beaten (0-19)
   asc: 0,            // highest Ascension round beaten
-  fighter: 'ash',
+  fighter: 'ash',    // the team's lead (always team[0])
+  team: ['ash'],     // one to three different fighters; the next steps in when one is knocked out
   weapon: 'club',
+  music: true,
   picked: false,     // has the player been through fighter + weapon select once
   sound: true,
   shake: true,       // screen shake on heavy hits
@@ -129,6 +131,7 @@ function loadSave() {
     const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
     if (s && typeof s === 'object') for (const k in save) if (typeof s[k] === typeof save[k]) save[k] = s[k];
   } catch (e) { /* private mode or blocked storage: play without saving */ }
+  if (!Array.isArray(save.team)) save.team = [save.fighter];
 }
 function writeSave() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* ignore */ }
@@ -225,7 +228,7 @@ function inkPoly(pts, fill, rim, rw) {
 
 // ───────────────────────── audio: everything is synthesized, no files ─────────────────────────
 const AudioSys = (() => {
-  let ac = null, master = null, nbuf = null, lastAt = Object.create(null);
+  let ac = null, master = null, nbuf = null, lastAt = Object.create(null), musicBus = null;
 
   function init() {
     if (ac) return;
@@ -237,6 +240,7 @@ const AudioSys = (() => {
       const comp = ac.createDynamicsCompressor();
       comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.12;
       master.connect(comp); comp.connect(ac.destination);
+      musicBus = ac.createGain(); musicBus.gain.value = 0; musicBus.connect(comp);
       const n = Math.floor(ac.sampleRate * 0.8);
       nbuf = ac.createBuffer(1, n, ac.sampleRate);
       const d = nbuf.getChannelData(0);
@@ -333,7 +337,88 @@ const AudioSys = (() => {
     if (gap) { if (now - (lastAt[name] || -1) < gap) return; lastAt[name] = now; }
     try { fn(a); } catch (e) { /* never let sound break the game */ }
   }
-  return { unlock, play, names: () => Object.keys(S), raw(name, a) { init(); S[name](a); }, state: () => (ac ? ac.state : 'none') };
+
+  // ───────── fight music: a looping, synthesized track scheduled a little ahead of the clock ─────────
+  // 16 bars of drums, galloping bass, power-chord stabs and a square-wave lead over a minor progression.
+  const PROG = [0, 0, -4, -2, 0, -4, 3, -2];                       // i i VI VII  i VI III VII, in semitones from the root
+  const BASS_OCT = [0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 12, 0];
+  const BASS_ON = [1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1];
+  const LEAD = [
+    [0, -1, 7, -1, 12, -1, 10, 7, -1, 7, -1, 3, 5, -1, 3, -1],
+    [12, -1, 10, -1, 7, -1, 10, 12, -1, 15, -1, 12, 10, 7, 5, 3]
+  ];
+  const ERA_KEY = [0, 2, -2, 3, 5, 1, -3];
+  const mus = { on: false, bpm: 148, root: 110, step: 0, next: 0, vol: 0.3, duck: false, boss: false };
+  const hz = (base, semi) => base * Math.pow(2, semi / 12);
+  function mtone(f0, t, dur, type, vol, f1, lp) {
+    const o = ac.createOscillator(), gn = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t);
+    if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    gn.gain.setValueAtTime(0.0001, t);
+    gn.gain.exponentialRampToValueAtTime(vol, t + 0.005);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    if (lp) { const fl = ac.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = lp; fl.Q.value = 1.2; o.connect(fl); fl.connect(gn); }
+    else o.connect(gn);
+    gn.connect(musicBus); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function mnoise(t, dur, vol, type, f, q) {
+    const s = ac.createBufferSource(), fl = ac.createBiquadFilter(), gn = ac.createGain();
+    s.buffer = nbuf; fl.type = type; fl.frequency.value = f; fl.Q.value = q || 0.7;
+    gn.gain.setValueAtTime(0.0001, t);
+    gn.gain.exponentialRampToValueAtTime(vol, t + 0.002);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(fl); fl.connect(gn); gn.connect(musicBus);
+    s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
+  }
+  function musicStep(i, t) {
+    const s = i % 16, bar = ((i / 16) | 0) % 16, sd = 60 / mus.bpm / 4;
+    const chord = PROG[bar % 8], r = hz(mus.root, chord);
+    const fill = bar % 4 === 3;
+    // drums
+    if (s % 4 === 0 || (fill && s === 14) || (mus.boss && s === 10)) mtone(150, t, 0.17, 'sine', 0.9, 42);
+    if (s === 4 || s === 12) { mnoise(t, 0.14, 0.5, 'bandpass', 1900, 0.8); mtone(230, t, 0.08, 'triangle', 0.32, 150); }
+    else if (fill && s >= 13) mnoise(t, 0.08, 0.22 + (s - 13) * 0.08, 'bandpass', 2100, 0.9);
+    if (s % 2 === 0) mnoise(t, s % 4 === 2 ? 0.1 : 0.035, s % 4 === 2 ? 0.14 : 0.1, 'highpass', 7200, 0.7);
+    // bass and stabs
+    if (BASS_ON[s]) mtone(r * Math.pow(2, BASS_OCT[s] / 12), t, sd * 0.9, 'sawtooth', 0.42, 0, 820);
+    if (s === 0 || (s === 10 && bar % 2 === 1)) {
+      const d = s === 0 ? sd * 5 : sd * 3;
+      mtone(r * 2, t, d, 'sawtooth', 0.12, 0, 1700); mtone(hz(r * 2, 7), t, d, 'sawtooth', 0.1, 0, 1700); mtone(r * 4, t, d, 'square', 0.05, 0, 2200);
+    }
+    // the lead comes in after the first four bars, an octave up for the last four
+    if (bar >= 4) {
+      const n = LEAD[bar % 2][s];
+      if (n >= 0) { const f = hz(r * (bar >= 12 ? 8 : 4), n); mtone(f, t, sd * 1.6, 'square', 0.06, 0, 3200); mtone(f * 1.005, t, sd * 1.6, 'sawtooth', 0.035, 0, 2600); }
+    }
+  }
+  function musicGain() {
+    if (!musicBus) return;
+    const want = mus.on && save.sound && save.music ? (mus.duck ? mus.vol * 0.35 : mus.vol) : 0;
+    musicBus.gain.setTargetAtTime(want, ac.currentTime, 0.15);
+  }
+  const music = {
+    start(o) {
+      init(); if (!ac) return;
+      o = o || {};
+      mus.boss = !!o.boss; mus.bpm = o.boss ? 160 : 148; mus.root = hz(110, ERA_KEY[(o.era || 0) % ERA_KEY.length]);
+      mus.on = true; mus.duck = false; mus.step = 0; mus.next = ac.currentTime + 0.12;
+      musicGain();
+    },
+    stop() { mus.on = false; musicGain(); },
+    duck(on) { if (mus.duck !== !!on) { mus.duck = !!on; musicGain(); } },
+    refresh() { musicGain(); },
+    // called every frame: keeps about 0.2 s of notes queued
+    pump() {
+      if (!mus.on || !ac || ac.state !== 'running' || !save.sound || !save.music) return;
+      const now = ac.currentTime;
+      if (mus.next < now - 0.05) mus.next = now + 0.03;     // the tab slept: pick up again instead of catching up
+      const sd = 60 / mus.bpm / 4;
+      try { while (mus.next < now + 0.2) { musicStep(mus.step, mus.next); mus.step++; mus.next += sd; } }
+      catch (e) { mus.on = false; }
+    },
+    get playing() { return mus.on; }
+  };
+  return { unlock, play, music, names: () => Object.keys(S), raw(name, a) { init(); S[name](a); }, state: () => (ac ? ac.state : 'none') };
 })();
 const sfx = (name, a) => AudioSys.play(name, a);
 
@@ -1078,6 +1163,29 @@ function mirrorDef(d) {
 }
 const weaponOpen = id => WEAPONS[id].tier <= progress();
 const fighterOpen = id => FIGHTER_BY_ID[id].tier <= progress();
+const TEAM_MAX = 3;
+// the player's team: one to three different, unlocked fighters, lead first. Fixes up a stale save.
+function teamIds() {
+  const out = [];
+  for (const id of save.team || []) if (FIGHTER_BY_ID[id] && fighterOpen(id) && out.indexOf(id) < 0 && out.length < TEAM_MAX) out.push(id);
+  if (!out.length) out.push(FIGHTER_BY_ID[save.fighter] && fighterOpen(save.fighter) ? save.fighter : 'ash');
+  save.team = out; save.fighter = out[0];
+  return out;
+}
+// the other side fields as many fighters as you do. The tier's named opponent goes last, as the anchor;
+// the others are drawn from the roster (never one of yours) and carry weapons from that era or earlier.
+function oppTeam(info, size) {
+  const mine = teamIds(), rng = mulberry(info.n * 4099 + size * 31 + 7);
+  const pool = FIGHTERS.filter(f => mine.indexOf(f.id) < 0 && f.id !== info.def.id && f.tier <= Math.max(3, info.n));
+  const arms = WEAPON_ORDER.filter(id => id !== 'fists' && WEAPONS[id].era <= info.era);
+  const out = [];
+  while (out.length < size - 1 && pool.length) {
+    const d = pool.splice(Math.floor(rng() * pool.length), 1)[0];
+    out.push({ def: d, weapon: arms.length ? arms[Math.floor(rng() * arms.length)] : info.weapon, anchor: false });
+  }
+  out.push({ def: mine.indexOf(info.def.id) >= 0 ? mirrorDef(info.def) : info.def, weapon: info.weapon, anchor: true });
+  return out;
+}
 
 // tier n (1-based). Past the campaign it rolls a seeded random match-up for Ascension.
 function tierInfo(n) {
@@ -2642,6 +2750,13 @@ class World {
     if (this.fighters.length === 2) { this.fighters[0].opp = f; f.opp = this.fighters[0]; }
     return f;
   }
+  // a teammate steps in for the fighter in slot i (0 or 1)
+  swapIn(i, def, weaponId, x, facing, o) {
+    const f = new Fighter(this, def, weaponId, x, facing, o), other = this.fighters[1 - i];
+    this.fighters[i] = f;
+    if (other) { other.opp = f; f.opp = other; }
+    return f;
+  }
   clearRound() { this.projs.length = 0; this.ko = null; this.slow = 0; this.hitstop = 0; this.fx.ghosts.length = 0; this.dim = 0; this.superT = 0; }
   superFreeze(f, name) {
     this.hitstop = Math.max(this.hitstop, 24); this.superBy = f; this.superT = 40;
@@ -3839,17 +3954,20 @@ function drawMoves(W) {
 }
 const optState = { confirm: false };
 function drawOptions(inFight) {
-  const P = overlayPanel(Math.min(520, view.W - view.sl - view.sr - 30), 358, 'Options');
+  const P = overlayPanel(Math.min(520, view.W - view.sl - view.sr - 30), 376, 'Options');
   const x = P.x + 30, bx = P.x + P.w - 150;
-  let y = P.y + 72;
+  let y = P.y + 68;
   const sw = swipeMode();
   txt('Touch controls', x, y, 15, { w: 700 });
   txtWrap(sw ? 'Tap, swipe and hold anywhere on the screen.' : 'A thumb stick on the left, buttons on the right.', x, y + 16, 12, bx - x - 18, 15, { col: '#a9a9b0', w: 500 });
   if (button(bx, y - 14, 112, 30, sw ? 'Swipe' : 'Buttons', { kind: 'plain', size: 10.5 })) { save.controls = sw ? 'pad' : 'swipe'; writeSave(); releaseAll(); layoutControls(); }
   y += 52;
   txt('Sound', x, y + 6, 15, { w: 700 });
-  if (button(bx, y - 14, 112, 30, save.sound ? 'On' : 'Off', { kind: save.sound ? 'plain' : 'ghost', size: 11 })) { save.sound = !save.sound; writeSave(); }
-  y += 40;
+  if (button(bx, y - 14, 112, 30, save.sound ? 'On' : 'Off', { kind: save.sound ? 'plain' : 'ghost', size: 11 })) { save.sound = !save.sound; writeSave(); AudioSys.music.refresh(); }
+  y += 36;
+  txt('Fight music', x, y + 6, 15, { w: 700 });
+  if (button(bx, y - 14, 112, 30, save.music ? 'On' : 'Off', { kind: save.music ? 'plain' : 'ghost', size: 11 })) { save.music = !save.music; writeSave(); AudioSys.music.refresh(); }
+  y += 36;
   txt('Screen shake', x, y + 6, 15, { w: 700 });
   if (button(bx, y - 14, 112, 30, save.shake ? 'On' : 'Off', { kind: save.shake ? 'plain' : 'ghost', size: 11 })) { save.shake = !save.shake; writeSave(); }
   y += 42;
@@ -3861,7 +3979,7 @@ function drawOptions(inFight) {
     txt('Progress', x, y, 15, { w: 700 });
     txtWrap(optState.confirm ? 'This wipes every tier, weapon and fighter you unlocked.' : 'Tier ' + save.cleared + ' of ' + LAST_TIER + ' cleared.', x, y + 17, 12, bx - x - 18, 15, { col: optState.confirm ? RED : '#a9a9b0', w: 500 });
     if (button(bx, y - 14, 112, 30, optState.confirm ? 'Really reset' : 'Reset', { kind: optState.confirm ? 'primary' : 'ghost', size: 10, snd: 'uiBack' })) {
-      if (optState.confirm) { save.cleared = 0; save.asc = 0; save.fighter = 'ash'; save.weapon = 'club'; save.picked = false; save.wins = 0; save.losses = 0; save.lossTier = 0; save.lossCount = 0; save.tut = 0; writeSave(); optState.confirm = false; }
+      if (optState.confirm) { save.cleared = 0; save.asc = 0; save.fighter = 'ash'; save.team = ['ash']; save.weapon = 'club'; save.picked = false; save.wins = 0; save.losses = 0; save.lossTier = 0; save.lossCount = 0; save.tut = 0; writeSave(); optState.confirm = false; }
       else optState.confirm = true;
     }
   }
@@ -3926,8 +4044,24 @@ const Title = {
 const ROSTER = FIGHTERS.map(f => f.id).concat(['random']);
 const Select = {
   enter() {
-    this.t = 0; this.cur = Math.max(0, ROSTER.indexOf(save.fighter)); this.lockT = 0; this.shake = 0; this.done = 0;
+    this.team = teamIds().slice();
+    this.t = 0; this.cur = Math.max(0, ROSTER.indexOf(this.team[0])); this.lockT = 0; this.shake = 0; this.done = 0; this.note = null;
     this.setCur(this.cur, true);
+  },
+  // add the fighter under the cursor to the team, or take them off it
+  toggle() {
+    if (this.done) return;
+    let id = ROSTER[this.cur];
+    if (id === 'random') {
+      const open = FIGHTERS.filter(f => fighterOpen(f.id) && this.team.indexOf(f.id) < 0);
+      if (!open.length || this.team.length >= TEAM_MAX) { sfx('uiNo'); this.shake = 10; this.note = { str: 'Your team is full. Tap a teammate to drop them.', t: 120 }; return; }
+      id = pick(open).id; this.setCur(ROSTER.indexOf(id), true);
+    }
+    if (!fighterOpen(id)) { sfx('uiNo'); this.shake = 10; return; }
+    const k = this.team.indexOf(id);
+    if (k >= 0) { this.team.splice(k, 1); sfx('uiBack'); }
+    else if (this.team.length >= TEAM_MAX) { sfx('uiNo'); this.shake = 10; this.note = { str: 'Your team is full. Tap a teammate to drop them.', t: 120 }; return; }
+    else { this.team.push(id); sfx('uiOk'); if (this.stage) this.stage.f.setState('win'); }
   },
   setCur(i, quiet) {
     this.cur = i; this.inT = 0;
@@ -3938,22 +4072,21 @@ const Select = {
   },
   confirm() {
     if (this.done) return;
-    let id = ROSTER[this.cur];
-    if (id === 'random') { const open = FIGHTERS.filter(f => fighterOpen(f.id)); id = pick(open).id; this.setCur(ROSTER.indexOf(id), true); }
-    if (!fighterOpen(id)) { sfx('uiNo'); this.shake = 10; return; }
-    save.fighter = id; writeSave();
+    if (!this.team.length) { this.toggle(); if (!this.team.length) return; }
+    save.team = this.team.slice(); save.fighter = save.team[0]; writeSave();
     sfx('uiOk'); this.done = 1;
     if (this.stage) this.stage.f.setState('win');
   },
   update() {
     this.t++; this.inT++;
     if (this.shake > 0) this.shake--;
+    if (this.note && --this.note.t <= 0) this.note = null;
     if (this.stage) this.stage.w.step(this.stage.inp, this.stage.inp);
     if (this.done && ++this.done > 34) go(Armory);
   },
   draw() {
     menuBg(this.t);
-    header('Choose your fighter');
+    header('Choose up to three fighters');
     const L = SL() + 16, R = SR() - 16, W = R - L;
     const cols = 6, gap = 6;
     const cw = clamp((W - 336) / cols - gap, 44, 62), ch = cw * 1.3;
@@ -3989,13 +4122,16 @@ const Select = {
       }
       g.lineJoin = 'round';
       slabPath(x, y, cw, ch, ch * 0.1);
+      const slot = this.team.indexOf(id);
       if (sel) {
         const pulse = 0.5 + 0.5 * Math.sin(this.t * 0.2);
-        g.strokeStyle = this.done && this.done % 6 < 3 ? PAPER : RED; g.lineWidth = 3.5 + pulse * 1.5; g.stroke();
-        g.fillStyle = RED; slabPath(x + ch * 0.1 - 2, y - 9, 26, 14, 2); g.fill();
-        stickText('P1', x + ch * 0.1 + 11, y + 2, 8, { align: 0.5, rim: null, wt: 0.2 });
-      } else { g.strokeStyle = '#3a3a40'; g.lineWidth = 1.5; g.stroke(); }
-      if (uiClick(x, y, cw, ch, 2)) { if (sel) this.confirm(); else this.setCur(i); }
+        g.strokeStyle = this.done && this.done % 6 < 3 ? PAPER : slot >= 0 ? RED : PAPER; g.lineWidth = 3 + pulse * 1.5; g.stroke();
+      } else { g.strokeStyle = slot >= 0 ? RED : '#3a3a40'; g.lineWidth = slot >= 0 ? 2.5 : 1.5; g.stroke(); }
+      if (slot >= 0) {
+        g.fillStyle = RED; slabPath(x + ch * 0.1 - 2, y - 9, 22, 14, 2); g.fill();
+        stickText(String(slot + 1), x + ch * 0.1 + 9, y + 2, 8, { align: 0.5, rim: null, wt: 0.2 });
+      }
+      if (uiClick(x, y, cw, ch, 2)) { if (sel) this.toggle(); else this.setCur(i); }
     }
 
     // name, title, perk
@@ -4018,18 +4154,31 @@ const Select = {
     }
     const n = FIGHTERS.filter(f => fighterOpen(f.id)).length;
     txt(n + ' of ' + FIGHTERS.length + ' fighters unlocked', sx, gy + 118, 12, { col: '#8d8d93', w: 500 });
+    // the team, in the order they fight
+    txt('Your team', sx, gy + 146, 13, { col: RED, w: 700 });
+    for (let k = 0; k < TEAM_MAX; k++) {
+      const tid = this.team[k], ty = gy + 166 + k * 19;
+      g.fillStyle = tid ? RED : '#3a3a40'; slabPath(sx, ty - 11, 16, 14, 2); g.fill();
+      stickText(String(k + 1), sx + 8, ty, 7.5, { align: 0.5, rim: null, wt: 0.2, col: tid ? PAPER : '#8d8d93' });
+      txt(tid ? FIGHTER_BY_ID[tid].name : k === 0 ? 'Tap a fighter twice' : 'Empty', sx + 24, ty, 12.5, { col: tid ? PAPER : '#6a6a72', w: tid ? 700 : 500 });
+    }
+    if (this.team.length > 1) txtWrap('When one is knocked out, the next steps in.', sx, gy + 228, 11, sw, 13, { col: '#8d8d93', w: 500 });
+    if (this.note) txt(this.note.str, gx - 2, gy - 12, 12, { col: RED, w: 700, alpha: Math.min(1, this.note.t / 12) });
 
     // nav
     const by = SB() - 46;
     if (button(L, by, 104, 36, 'Back', { kind: 'ghost', size: 11, snd: 'uiBack', key: ['Escape', 'Backspace'] })) go(save.picked ? Ladder : Title);
-    if (button(R - 190, by, 190, 36, 'Choose weapon', { kind: 'primary', size: 12, disabled: !open && !!def })) this.confirm();
+    const inTeam = this.team.indexOf(ROSTER[this.cur]) >= 0, full = this.team.length >= TEAM_MAX;
+    const tl = inTeam ? 'Drop from team' : full ? 'Team is full' : 'Add to team';
+    if (button(L + 116, by, 168, 36, tl, { kind: 'plain', size: 10.5, disabled: (!open && !!def) || (full && !inTeam) })) this.toggle();
+    if (button(R - 190, by, 190, 36, 'Choose weapon', { kind: 'primary', size: 12, disabled: !this.team.length && !open && !!def, key: ['KeyC'] })) this.confirm();
     // keys
     let nc = this.cur;
     if (keyHit('ArrowRight', 'KeyD')) nc = (this.cur + 1) % ROSTER.length;
     if (keyHit('ArrowLeft', 'KeyA')) nc = (this.cur + ROSTER.length - 1) % ROSTER.length;
     if (keyHit('ArrowDown', 'KeyS', 'ArrowUp', 'KeyW')) nc = (this.cur + cols) % ROSTER.length;
     if (nc !== this.cur && !this.done) this.setCur(nc);
-    if (keyHit('Enter', 'Space', 'KeyJ', 'KeyZ')) this.confirm();
+    if (keyHit('Enter', 'Space', 'KeyJ', 'KeyZ')) this.toggle();
   }
 };
 
@@ -4257,6 +4406,7 @@ const Versus = {
     this.t = 0;
     const info = tierInfo(game.tier);
     this.info = info;
+    this.team1 = teamIds().map(id => FIGHTER_BY_ID[id]); this.team2 = oppTeam(info, this.team1.length);
     this.a = makeDummy(FIGHTER_BY_ID[save.fighter], save.weapon, 2.2);
     this.b = makeDummy(info.def.id === save.fighter ? mirrorDef(info.def) : info.def, info.weapon, info.boss ? 2.45 : 2.2);
     sfx('vs');
@@ -4278,6 +4428,10 @@ const Versus = {
     drawFighter(a); drawFighter(b);
     stickFit(FIGHTER_BY_ID[save.fighter].name, SL() + 20, 362, 24, cx - 110 - SL(), { col: PAPER });
     stickFit(info.name, SR() - 20, 362, 24, cx - 110 - view.sr, { align: 1, col: PAPER });
+    if (this.team1.length > 1) {
+      txt('Team: ' + this.team1.map(d => d.name).join(', '), SL() + 22, 381, 12, { col: PAPER, w: 700, sh: true });
+      txt('Team: ' + this.team2.map(m => m.def.name).join(', '), SR() - 22, 381, 12, { align: 'right', col: PAPER, w: 700, sh: true });
+    }
     const s = 1 + (1 - easeOut(clamp((t - 6) / 12, 0, 1))) * 2.4;
     if (t > 6) stickText('VS', cx + 2, 196 + 22 * s, 44 * s, { align: 0.5, col: RED, rim: PAPER, rimW: 1.4, wt: 0.2, alpha: clamp((t - 6) / 6, 0, 1) });
     g.fillStyle = '#000000'; slabPath(cx - 150, 14, 300, 30, 5); g.fill();
@@ -4410,19 +4564,33 @@ const Fight = {
     const w = this.w = new World({ era: info.era, audible: true });
     const idx = info.asc ? 0 : (n - 1) % 3;
     w.tint = info.era === 6 ? null : (idx === 2 || info.boss) ? 'rgba(30,0,24,0.26)' : idx === 1 ? 'rgba(40,10,70,0.12)' : null;
-    this.p1 = w.add(FIGHTER_BY_ID[save.fighter], save.weapon, 330, 1, { player: true });
-    const ease = save.lossTier === n ? Math.min(save.lossCount, 5) * 0.05 : 0;      // worn down by earlier attempts
-    const odef = info.def.id === save.fighter ? mirrorDef(info.def) : info.def;
-    this.p2 = w.add(odef, info.weapon, 630, -1, { hpMul: L.hp * (1 - ease), dmgMul: L.dmg * (1 - ease * 0.5), sc: info.boss && !info.asc ? 1.1 : 1 });
-    this.ai = new AI(this.p2, L, { alt: info.alt, phases: info.phases });
+    // teams: one to three a side. With one each it is the usual best of three rounds;
+    // with more, each knockout brings on that side's next fighter and the last side standing wins.
+    this.team1 = teamIds().map(id => FIGHTER_BY_ID[id]);
+    this.team2 = oppTeam(info, this.team1.length);
+    this.teamMode = this.team1.length > 1;
+    this.i1 = 0; this.i2 = 0; this.bestCombo = 0;
+    this.ease = save.lossTier === n ? Math.min(save.lossCount, 5) * 0.05 : 0;      // worn down by earlier attempts
+    this.p1 = w.add(this.team1[0], save.weapon, 330, 1, { player: true });
+    this.p2 = w.add(this.team2[0].def, this.team2[0].weapon, 630, -1, this.oppOpts(this.team2[0]));
+    this.ai = this.makeAI();
     this.inp = blankInput(); this.blank = blankInput();
     this.round = 1; this.phase = 'intro'; this.pt = 0; this.timer = 3600; this.timeUp = false; this.roundWin = null;
+    AudioSys.music.start({ era: info.era, boss: info.boss });
     this.paused = false; this.overlay = null; this.draws = 0; this.msg = null; this.frames = 0; this.perfects = 0; this.ended = false;
     this.auto = null; this.coachT = 0; this.coachOk = 0;
     w.snapCam(); ctl.on = true; clearEdges();
     if (!save.seenMoves) { this.paused = true; this.overlay = 'help'; }
   },
-  leave() { ctl.on = false; ctl.zones.length = 0; releaseAll(); },
+  leave() { ctl.on = false; ctl.zones.length = 0; releaseAll(); AudioSys.music.stop(); },
+  oppOpts(m) {
+    const L = this.lv, ease = this.ease, info = this.info;
+    return { hpMul: L.hp * (1 - ease), dmgMul: L.dmg * (1 - ease * 0.5), sc: m.anchor && info.boss && !info.asc ? 1.1 : 1 };
+  },
+  makeAI() {
+    const m = this.team2[this.i2];
+    return new AI(this.p2, this.lv, m.anchor ? { alt: this.info.alt, phases: this.info.phases } : {});
+  },
   say(str, col, life, big, sub) { this.msg = { str, col: col || PAPER, life, max: life, big: big || 1, sub: sub || null }; },
   update() {
     if (this.paused || this.ended) return;
@@ -4432,7 +4600,11 @@ const Fight = {
     switch (this.phase) {
       case 'intro':
         w.step(this.blank, this.blank);
-        if (this.pt === 10) { this.say('Round ' + this.round, PAPER, 62); sfx('bell'); }
+        if (this.pt === 10) {
+          if (this.teamMode) this.say(this.p1.def.name + ' vs ' + this.p2.def.name, PAPER, 62, 0.62, 'Fight ' + this.round);
+          else this.say('Round ' + this.round, PAPER, 62);
+          sfx('bell');
+        }
         if (this.pt === 76) { this.say('Fight!', RED, 42); sfx('fight'); }
         if (this.pt >= 90) { this.phase = 'fight'; this.pt = 0; clearEdges(); }
         break;
@@ -4463,6 +4635,25 @@ const Fight = {
     if (this.timeUp) { const a = p1.hp / p1.hpMax, b = p2.hp / p2.hpMax; win = a > b ? p1 : b > a ? p2 : null; }
     else if (w.ko && !w.ko.double && !w.ko.winner.ko) win = w.ko.winner;
     this.timeUp = false; this.roundWin = win;
+    this.bestCombo = Math.max(this.bestCombo, p1.maxCombo);
+    if (this.teamMode) {
+      // whoever dropped is out; on a draw both are
+      const out1 = win !== p1, out2 = win !== p2;
+      if (out1) this.i1++;
+      if (out2) this.i2++;
+      const perfect = win === p1 && p1.hp >= p1.hpMax - 0.01;
+      if (perfect) this.perfects++;
+      const left1 = this.team1.length - this.i1, left2 = this.team2.length - this.i2;
+      let str;
+      if (!left2 && left1) str = 'You win';
+      else if (!left1) str = 'You lose';
+      else if (out1 && out2) str = 'Both down';
+      else str = (out1 ? p1 : p2).def.name + ' is out';
+      this.say(str, out1 && !out2 ? RED : PAPER, 96, str.length > 12 ? 0.7 : 1, perfect ? 'Perfect' : null);
+      if (left1 && left2) sfx('bell');
+      this.phase = 'after'; this.pt = 0;
+      return;
+    }
     if (win) {
       win.wins++;
       const perfect = win === p1 && p1.hp >= p1.hpMax - 0.01;
@@ -4478,6 +4669,7 @@ const Fight = {
   },
   next() {
     const p1 = this.p1, p2 = this.p2;
+    if (this.teamMode) return this.nextFighters();
     if (p1.wins >= 2 || p2.wins >= 2) return this.finish(p1.wins >= 2 && p1.wins > p2.wins);
     this.round++;
     this.w.clearRound();
@@ -4485,9 +4677,26 @@ const Fight = {
     this.ai = new AI(p2, this.lv, { alt: this.info.alt, phases: this.info.phases });
     this.phase = 'intro'; this.pt = 0; this.timer = 3600; this.roundWin = null;
   },
+  // team mode: the side that lost a fighter sends in its next one; the survivor keeps its health, plus a breather
+  nextFighters() {
+    const left1 = this.team1.length - this.i1, left2 = this.team2.length - this.i2;
+    if (!left1 || !left2) return this.finish(!left2 && left1 > 0);
+    this.round++;
+    this.w.clearRound();
+    const carry = (f, x, facing) => { const hp = f.hp; f.reset(x, facing); f.hp = f.hpLag = Math.min(f.hpMax, hp + f.hpMax * 0.2); };
+    if (this.p1.def !== this.team1[this.i1]) this.p1 = this.w.swapIn(0, this.team1[this.i1], save.weapon, 330, 1, { player: true });
+    else carry(this.p1, 330, 1);
+    const m = this.team2[this.i2];
+    if (this.p2.def !== m.def) this.p2 = this.w.swapIn(1, m.def, m.weapon, 630, -1, this.oppOpts(m));
+    else carry(this.p2, 630, -1);
+    this.ai = this.makeAI();
+    this.phase = 'intro'; this.pt = 0; this.timer = 3600; this.roundWin = null;
+  },
   finish(won) {
     if (this.ended) return;
     this.ended = true;
+    this.bestCombo = Math.max(this.bestCombo, this.p1.maxCombo);
+    AudioSys.music.stop();
     const n = this.n;
     let unlocked = [], first = false;
     if (won) {
@@ -4500,7 +4709,7 @@ const Fight = {
       if (save.lossTier === n) save.lossCount++; else { save.lossTier = n; save.lossCount = 1; }
     }
     writeSave();
-    go(Result, { won, n, unlocked, first, frames: this.frames, perfects: this.perfects, combo: this.p1.maxCombo, info: this.info });
+    go(Result, { won, n, unlocked, first, frames: this.frames, perfects: this.perfects, combo: this.bestCombo, info: this.info });
   },
 
   bar(f, x, y, w, dir) {
@@ -4516,10 +4725,12 @@ const Fight = {
     g.fillStyle = INK; g.fillRect(gx - 1.5, gy - 1.5, gw + 3, 6);
     g.fillStyle = f.state === 'dizzy' ? RED : gf < 0.34 ? '#ff9d1e' : '#bfe9ff';
     g.fillRect(dir > 0 ? gx + gw * (1 - gf) : gx, gy, gw * gf, 3);
-    // rounds won
-    for (let i = 0; i < 2; i++) {
+    // rounds won, or in team mode one dot per teammate, lit while they are still in it
+    const mine = f === this.p1, tot = this.teamMode ? (mine ? this.team1 : this.team2).length : 2;
+    const lit = this.teamMode ? tot - (mine ? this.i1 : this.i2) : f.wins;
+    for (let i = 0; i < tot; i++) {
       const px = dir > 0 ? x + w - gw - 16 - i * 14 : x + gw + 16 + i * 14;
-      g.fillStyle = INK; disc(px, gy + 1.5, 5.6); g.fillStyle = i < f.wins ? RED : '#55555d'; disc(px, gy + 1.5, 3.6);
+      g.fillStyle = INK; disc(px, gy + 1.5, 5.6); g.fillStyle = i < lit ? (this.teamMode ? PAPER : RED) : '#55555d'; disc(px, gy + 1.5, 3.6);
     }
     stickFit(f.def.name, dir > 0 ? x - 1 : x + w + 1, y + h + 23, 9.5, w * 0.42, { align: dir > 0 ? 0 : 1, wt: 0.2 });
     // meter in three bars (special 1, special 2, super), then weapon and ammo
@@ -4624,6 +4835,7 @@ const Fight = {
   },
   draw() {
     ctl.on = !this.paused && !this.ended;
+    AudioSys.music.duck(this.paused);
     this.w.draw();
     this.drawHUD();
     this.drawMarks();
@@ -4784,6 +4996,7 @@ function frame(now) {
   acc += dt;
   let n = 0;
   pollGamepad();
+  AudioSys.music.pump();
   while (acc >= DT - 0.0005 && n < 4) { stepAll(); acc -= DT; n++; }
   if (n === 4) acc = 0;
   try { render(); }

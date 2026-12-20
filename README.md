@@ -1,8 +1,8 @@
 # Stick Ages
 
-A stick-figure fighting game in one file. Pick a fighter, pick a weapon, and climb 19 tiers from the Stone Age to the modern day. Every tier you clear hands over a new weapon, a new fighter, or both, and every tier's opponent is sharper and hits harder than the last.
+A stick-figure fighting game in one file. Pick a team of up to three fighters, pick a weapon, and climb 19 tiers from the Stone Age to the modern day. Every tier you clear hands over a new weapon, a new fighter, or both, and every tier's opponent is sharper and hits harder than the last.
 
-There is no build step and nothing to install. `index.html` is the whole game: drawing, sound and saving are all done in code, so there are no image or audio files.
+There is no build step and nothing to install. `index.html` is the whole game: drawing, sound, music and saving are all done in code, so there are no image or audio files.
 
 ## Play it
 
@@ -49,6 +49,8 @@ Things worth knowing: bullets and rockets fly at chest height, so a slide or the
 
 ## What is in it
 
+- **Teams of up to three.** On the fighter screen, tap a fighter twice (or use **Add to team**) to put them on your team, in the order they will fight; tap a teammate twice to drop them. With one fighter a match is the usual best of three rounds. With two or three, the other side fields the same number (the tier's opponent goes last), each knockout sends in that side's next fighter, and the last side standing wins. Whoever survives a bout keeps their health plus a 20% breather. All your teammates carry the weapon you pick.
+- **Fight music.** A synthesized, looping fight track plays during every fight, in a different key for each era and faster for bosses. It drops low while paused. **Options → Fight music** turns it off.
 - **11 fighters.** Four from the start (Ash, Volt, Brick, Nyx). The six era bosses and the final boss become playable when you beat them. Each has different health, speed, power and jump, plus one perk.
 - **19 weapons** across six eras: fists, bone club, flint spear, sling, bronze sword, longbow, war axe, crossbow, warhammer, katana, flintlock, cutlass, revolver, dynamite, shotgun, chainsaw, SMG, sniper rifle, rocket launcher.
 - **Two specials and a super for every weapon,** 57 in all, on a three-bar meter that fills as you deal and take hits: thrown spears and clubs, blades of air, shockwaves along the floor, arrow rain, grenades, guard-piercing rounds, rocket barrages. The weapon screen demonstrates each one.
@@ -65,14 +67,14 @@ Losing to the same tier takes 5% off that opponent's health for each rematch, up
 
 Everything is in `index.html`, in labelled sections. The ones you are most likely to touch:
 
-- `data: eras, weapons, fighters, tiers` holds every number that matters. Weapon damage, speed and reach are in `WEAPONS` and `PROJ`. Each weapon's rush strike, launcher, knock-away, leap, specials and super are built in `buildMoves`, which is also where the specials' names and descriptions live. Fighter stats are in `FIGHTERS`. The tier list, who you fight and what each tier unlocks are in `TIERS` and the `tier:` field on each weapon and fighter. The difficulty slope is the `difficulty()` function.
+- `data: eras, weapons, fighters, tiers` holds every number that matters. Weapon damage, speed and reach are in `WEAPONS` and `PROJ`. Each weapon's rush strike, launcher, knock-away, leap, specials and super are built in `buildMoves`, which is also where the specials' names and descriptions live. Fighter stats are in `FIGHTERS`. How the other side's team is drawn up is in `oppTeam`. The tier list, who you fight and what each tier unlocks are in `TIERS` and the `tier:` field on each weapon and fighter. The difficulty slope is the `difficulty()` function.
+- The fight music is in the audio section, under `fight music`: `PROG` is the chord progression, `LEAD` the riff, `ERA_KEY` the key for each era, and the tempo is set in `music.start`.
 - `DMG` near the top of the combat section scales all damage at once. Lower it for longer rounds. `METER_MAX` and `JUG_MAX` beside it set the meter size and how long a juggle can last.
 - The swipe feel is set by `SW_MIN` (how far a finger travels before it counts as a swipe), `HOLD_MS` (how long a still finger takes to become a guard) and `TAP_MS` at the top of the input section.
 - Add `?dev` to the address to unlock everything and show the frame rate.
 
 ## Not in yet
 
-- **Music.** There are sound effects, all synthesized, but no soundtrack.
 - **A real-phone pass.** It was built and tested in a desktop browser set to the iPhone 16's landscape size, with simulated touches and swipes. Thumb feel, the swipe and hold thresholds, frame rate and sound on an actual phone still need checking.
 - **Hand-tuned balance.** Weapon strength, the specials and the difficulty slope were tuned by running thousands of computer-versus-computer rounds, not by people playing.
 - **Two players.** It is single player only.
